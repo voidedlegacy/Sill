@@ -8,7 +8,9 @@
 
 namespace sill {
 
-inline bool is_int(std::string_view t) { return t == "i32" || t == "i64"; }
+inline bool is_int(std::string_view t) {
+  return t == "i32" || t == "i64" || t == "u32" || t == "u64";
+}
 
 inline bool is_ptr(std::string_view t) { return t.starts_with("*"); }
 

@@ -30,14 +30,16 @@ private:
   static std::string llvm_type(std::string_view t) {
     if (is_ptr(t))
       return "ptr";
-    if (is_int(t))
-      return std::string(t);
+    if (t == "i32" || t == "u32")
+      return "i32";
+    if (t == "i64" || t == "u64")
+      return "i64";
     if (t == "bool")
       return "i1";
     return "%" + std::string(t);
   }
 
-  static std::string_view binary_op(std::string_view op) {
+  static std::string_view binary_op(std::string_view op, bool is_unsigned) {
     if (op == "+")
       return "add";
     if (op == "-")
@@ -45,13 +47,13 @@ private:
     if (op == "*")
       return "mul";
     if (op == "<")
-      return "icmp slt";
+      return is_unsigned ? "icmp ult" : "icmp slt";
     if (op == "<=")
-      return "icmp sle";
+      return is_unsigned ? "icmp ule" : "icmp sle";
     if (op == ">")
-      return "icmp sgt";
+      return is_unsigned ? "icmp ugt" : "icmp sgt";
     if (op == ">=")
-      return "icmp sge";
+      return is_unsigned ? "icmp uge" : "icmp sge";
     if (op == "==")
       return "icmp eq";
     return "icmp ne";
@@ -142,8 +144,10 @@ private:
       // overflow is impossible.
       std::string lhs = emit_value(n.kids[0]);
       std::string rhs = emit_value(n.kids[1]);
-      return emit_inst(std::string(binary_op(tok)) + " " + llvm_type(n.kids[0].type) +
-                       " " + lhs + ", " + rhs);
+      bool is_unsigned = n.kids[0].type.starts_with("u");
+
+      return emit_inst(std::string(binary_op(tok, is_unsigned)) + " " +
+                       llvm_type(n.kids[0].type) + " " + lhs + ", " + rhs);
     }
 
     default:

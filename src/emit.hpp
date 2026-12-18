@@ -1,153 +1,275 @@
+// Lowering the checked syntax tree to LLVM IR.
+
 #pragma once
+
 #include "check.hpp"
 #include <sstream>
-struct Emitter {
-  Program &p;
-  ostringstream out{}, alloc{}, body{};
-  int serial = 0;
-  string ty(string t) {
-    return ptr(t) ? "ptr" : integer(t) ? t : t == "bool" ? "i1" : "%" + t;
+
+namespace sill {
+
+class Emitter {
+public:
+  explicit Emitter(const Program &prog) : prog_(prog) {}
+
+  std::string run() {
+    emit_records();
+    for (const auto &[name, fn] : prog_.funcs)
+      emit_function(name, fn);
+    return out_.str();
   }
-  string fresh() { return "v" + to_string(serial++); }
-  string slot(int i) { return "%s" + to_string(i); }
-  string emit(string rhs) {
-    auto v = "%" + fresh();
-    body << "  " << v << " = " << rhs << "\n";
-    return v;
+
+private:
+  const Program &prog_;
+  std::ostringstream out_{};
+  std::ostringstream alloc_{};
+  std::ostringstream body_{};
+  int serial_ = 0;
+
+  // All pointer modes share one ABI representation. Only register accesses
+  // need special instructions in the IR.
+  static std::string llvm_type(std::string_view t) {
+    if (is_ptr(t))
+      return "ptr";
+    if (is_int(t))
+      return std::string(t);
+    if (t == "bool")
+      return "i1";
+    return "%" + std::string(t);
   }
-  void store(string t, string v, string addr) {
-    body << "  store " << ty(t) << " " << v << ", ptr " << addr << "\n";
+
+  static std::string_view binary_op(std::string_view op) {
+    if (op == "+")
+      return "add";
+    if (op == "-")
+      return "sub";
+    if (op == "*")
+      return "mul";
+    if (op == "<")
+      return "icmp slt";
+    if (op == "<=")
+      return "icmp sle";
+    if (op == ">")
+      return "icmp sgt";
+    if (op == ">=")
+      return "icmp sge";
+    if (op == "==")
+      return "icmp eq";
+    return "icmp ne";
   }
-  void local(int i, string t, string v) {
-    alloc << "  " << slot(i) << " = alloca " << ty(t) << "\n";
-    store(t, v, slot(i));
+
+  std::string fresh() { return "v" + std::to_string(serial_++); }
+
+  static std::string slot_name(int id) { return "%s" + std::to_string(id); }
+
+  std::string emit_inst(std::string_view rhs) {
+    std::string reg = "%" + fresh();
+    body_ << "  " << reg << " = " << rhs << "\n";
+    return reg;
   }
-  string place(Node &n) {
-    if (n.op == "name")
-      return slot(n.slot);
-    auto &a = n.kids[0];
-    if (n.op == "field")
-      return emit("getelementptr " + ty(a.type) + ", ptr " + place(a) +
-                  ", i32 0, i32 " + to_string(n.slot));
-    return value(a);
+
+  void emit_store(std::string_view type, std::string_view val, std::string_view addr,
+                  bool is_volatile = false) {
+    body_ << "  store " << (is_volatile ? "volatile " : "") << llvm_type(type) << " "
+          << val << ", ptr " << addr << "\n";
   }
-  string value(Node &n) {
-    auto s = n.at.s, t = ty(n.type);
-    auto &k = n.kids;
-    if (n.op == "num") {
-      if (s.back() == 'L')
-        s.pop_back();
-      return s;
+
+  // Hoist storage to the entry block so loops reuse one slot and LLVM can
+  // promote eligible locals to SSA. Initialization stays at the declaration.
+  void emit_local(int id, std::string_view type, std::string_view val) {
+    std::string addr = slot_name(id);
+    alloc_ << "  " << addr << " = alloca " << llvm_type(type) << "\n";
+    emit_store(type, val, addr);
+  }
+
+  void emit_jump(std::string_view label) { body_ << "  br label %" << label << "\n"; }
+
+  void emit_label(std::string_view label) { body_ << label << ":\n"; }
+
+  // Compute the address for assignment or & without reading the object.
+  std::string emit_place(const Node &n) {
+    if (n.kind == NodeKind::Name)
+      return slot_name(n.slot);
+    const Node &base = n.kids[0];
+    if (n.kind == NodeKind::Field) {
+      return emit_inst("getelementptr " + llvm_type(base.type) + ", ptr " +
+                       emit_place(base) + ", i32 0, i32 " + std::to_string(n.slot));
     }
-    if (n.op == "call") {
-      string args = "", v = "poison";
-      int i = 0;
-      for (auto &x : k) {
-        auto arg = ty(x.type) + " " + value(x);
-        if (p.records.count(s))
-          v = emit("insertvalue " + t + " " + v + ", " + arg + ", " +
-                   to_string(i++));
-        else
-          args += (args.empty() ? "" : ", ") + arg;
+    return emit_value(base);
+  }
+
+  // Produce an SSA operand. For a storage location, load its contents.
+  std::string emit_value(const Node &n) {
+    const std::string &tok = n.at.text;
+    std::string ty = llvm_type(n.type);
+
+    switch (n.kind) {
+    case NodeKind::Num: {
+      std::string lit = tok;
+      if (lit.back() == 'L')
+        lit.pop_back();
+      return lit;
+    }
+
+    case NodeKind::Call: {
+      bool is_record = prog_.records.count(tok) > 0;
+      if (is_record) {
+        std::string agg = "poison";
+        for (std::size_t i = 0; i < n.kids.size(); ++i) {
+          std::string arg = llvm_type(n.kids[i].type) + " " + emit_value(n.kids[i]);
+          agg = emit_inst("insertvalue " + ty + " " + agg + ", " + arg + ", " +
+                          std::to_string(i));
+        }
+        return agg;
       }
-      return p.records.count(s)
-                 ? v
-                 : emit("call " + t + " @" + s + "(" + args + ")");
+      std::string args;
+      for (std::size_t i = 0; i < n.kids.size(); ++i) {
+        if (i > 0)
+          args += ", ";
+        args += llvm_type(n.kids[i].type) + " " + emit_value(n.kids[i]);
+      }
+      return emit_inst("call " + ty + " @" + tok + "(" + args + ")");
     }
-    if (n.op == "unary" && s == "&")
-      return place(k[0]);
-    if (n.op == "unary" && s == "-")
-      return emit("sub " + t + " 0, " + value(k[0]));
-    if (n.op == "binary") {
-      static const map<string, string> ops = {
-          {"+", "add"},       {"-", "sub"},       {"*", "mul"},
-          {"<", "icmp slt"},  {"<=", "icmp sle"}, {">", "icmp sgt"},
-          {">=", "icmp sge"}, {"==", "icmp eq"},  {"!=", "icmp ne"}};
-      auto l = value(k[0]);
-      auto r = value(k[1]);
-      return emit(ops.at(s) + " " + ty(k[0].type) + " " + l + ", " + r);
+
+    case NodeKind::Unary:
+      if (tok == "&")
+        return emit_place(n.kids[0]);
+      if (tok == "-")
+        return emit_inst("sub " + ty + " 0, " + emit_value(n.kids[0]));
+      break; // '*' falls through to load below.
+
+    case NodeKind::Binary: {
+      // Sill arithmetic wraps. LLVM no-wrap flags would require proof that
+      // overflow is impossible.
+      std::string lhs = emit_value(n.kids[0]);
+      std::string rhs = emit_value(n.kids[1]);
+      return emit_inst(std::string(binary_op(tok)) + " " + llvm_type(n.kids[0].type) +
+                       " " + lhs + ", " + rhs);
     }
-    return emit(
-        string(n.root == "rx" && !ptr(n.type) ? "load volatile " : "load ") +
-        t + ", ptr " + place(n));
+
+    default:
+      break;
+    }
+
+    // Reading the pointer itself is ordinary. Reading the register through it
+    // is volatile because even an unused sample may change device state.
+    bool is_volatile = (n.access == Access::Rx && !is_ptr(n.type));
+    return emit_inst(std::string(is_volatile ? "load volatile " : "load ") + ty +
+                     ", ptr " + emit_place(n));
   }
-  void jump(string label) { body << "  br label %" << label << "\n"; }
-  void label(string l) { body << l << ":\n"; }
-  bool block(Node &b) {
-    for (auto &n : b.kids) {
-      auto &k = n.kids;
-      auto &a = k[0];
-      auto o = n.op;
-      if (o == "if" || o == "while") {
-        bool loop = o == "while";
-        auto head = fresh(), yes = fresh(), no = fresh(), end = fresh();
-        if (loop) {
-          jump(head);
-          label(head);
-        }
-        auto c = value(a);
-        body << "  br i1 " << c << ", label %" << yes << ", label %" << no
-             << "\n";
-        label(yes);
-        bool l = block(k[1]);
-        if (!l)
-          jump(loop ? head : end);
-        label(no);
-        if (loop)
-          continue;
-        bool r = k.size() == 3 && block(k[2]);
-        if (!r)
-          jump(end);
-        if (r && l)
+
+  // A true result means control cannot fall through. The caller must avoid
+  // adding a branch after an existing terminator.
+  bool emit_block(const Node &blk) {
+    for (const auto &stmt : blk.kids) {
+      const Node &first = stmt.kids[0];
+
+      switch (stmt.kind) {
+      case NodeKind::While: {
+        std::string head = fresh();
+        std::string yes = fresh();
+        std::string no = fresh();
+        emit_jump(head);
+        emit_label(head);
+        std::string cond = emit_value(first);
+        body_ << "  br i1 " << cond << ", label %" << yes << ", label %" << no << "\n";
+        emit_label(yes);
+        if (!emit_block(stmt.kids[1]))
+          emit_jump(head);
+        emit_label(no);
+        break;
+      }
+
+      case NodeKind::If: {
+        std::string yes = fresh();
+        std::string no = fresh();
+        std::string end = fresh();
+        std::string cond = emit_value(first);
+        body_ << "  br i1 " << cond << ", label %" << yes << ", label %" << no << "\n";
+        emit_label(yes);
+        bool then_term = emit_block(stmt.kids[1]);
+        if (!then_term)
+          emit_jump(end);
+        emit_label(no);
+        bool else_term = (stmt.kids.size() == 3) && emit_block(stmt.kids[2]);
+        if (!else_term)
+          emit_jump(end);
+        if (then_term && else_term)
           return true;
-        label(end);
-      } else if (o == "assign") {
-        auto addr = place(a);
-        auto v = value(k[1]);
-        if (a.root == "tx")
-          body << "  store volatile i32 " << v << ", ptr " << addr << "\n";
-        else
-          store(a.type, v, addr);
-      } else {
-        auto v = value(a);
-        if (o == "return") {
-          body << "  ret " << ty(a.type) << " " << v << "\n";
-          return true;
-        }
-        if (o != "discard")
-          local(n.slot, a.type, v);
+        emit_label(end);
+        break;
+      }
+
+      case NodeKind::Assign: {
+        std::string addr = emit_place(first);
+        std::string val = emit_value(stmt.kids[1]);
+        // Keep each device write observable. Volatile supplies no synchronization.
+        emit_store(first.type, val, addr, first.access == Access::Tx);
+        break;
+      }
+
+      case NodeKind::Return: {
+        std::string val = emit_value(first);
+        body_ << "  ret " << llvm_type(first.type) << " " << val << "\n";
+        return true;
+      }
+
+      case NodeKind::Let:
+      case NodeKind::Var:
+        emit_local(stmt.slot, first.type, emit_value(first));
+        break;
+
+      case NodeKind::Discard:
+        emit_value(first);
+        break;
+
+      default:
+        break;
       }
     }
     return false;
   }
-  string run() {
-    for (auto &[name, fs] : p.records) {
-      out << "%" << name << " = type { ";
-      for (auto &f : fs)
-        out << (&f == &fs.front() ? "" : ", ") << ty(f.type);
-      out << " }\n";
-    }
-    for (auto &[name, f] : p.funcs) {
-      alloc.str("");
-      body.str("");
-      serial = 0;
-      out << (f.external ? "declare " : "define ") << ty(f.result) << " @"
-          << name << "(";
-      int i = 0;
-      for (auto &a : f.args) {
-        string v = "%a" + to_string(i);
-        out << (i ? ", " : "") << ty(a.type) << " " << v;
-        if (!f.external)
-          local(i, a.type, v);
-        ++i;
+
+  void emit_records() {
+    for (const auto &[name, rec] : prog_.records) {
+      out_ << "%" << name << " = type { ";
+      for (std::size_t i = 0; i < rec.fields.size(); ++i) {
+        if (i > 0)
+          out_ << ", ";
+        out_ << llvm_type(rec.fields[i].type);
       }
-      if (f.external) {
-        out << ")\n";
-        continue;
-      }
-      block(f.body);
-      out << ") {\nentry:\n" << alloc.str() << body.str() << "}\n";
+      out_ << " }\n";
     }
-    return out.str();
+  }
+
+  void emit_function(const std::string &name, const Function &fn) {
+    alloc_.str("");
+    alloc_.clear();
+    body_.str("");
+    body_.clear();
+    serial_ = 0;
+
+    out_ << (fn.external ? "declare " : "define ") << llvm_type(fn.result) << " @"
+         << name << "(";
+
+    // Callers may pass the same address to read and edit parameters.
+    // Adding noalias here would let LLVM assume otherwise.
+    for (std::size_t i = 0; i < fn.args.size(); ++i) {
+      std::string arg_reg = "%a" + std::to_string(i);
+      if (i > 0)
+        out_ << ", ";
+      out_ << llvm_type(fn.args[i].type) << " " << arg_reg;
+      if (!fn.external)
+        emit_local(static_cast<int>(i), fn.args[i].type, arg_reg);
+    }
+
+    if (fn.external) {
+      out_ << ")\n";
+      return;
+    }
+
+    emit_block(fn.body);
+    out_ << ") {\nentry:\n" << alloc_.str() << body_.str() << "}\n";
   }
 };
+
+} // namespace sill

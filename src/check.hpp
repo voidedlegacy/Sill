@@ -1,173 +1,277 @@
+// Name resolution, type checking, and memory access permissions.
+
 #pragma once
+
 #include "front.hpp"
 #include <charconv>
-inline bool integer(string t) { return t == "i32" || t == "i64"; }
-inline bool ptr(string t) { return t.starts_with("*"); }
+#include <cstdint>
+
+namespace sill {
+
+inline bool is_int(std::string_view t) { return t == "i32" || t == "i64"; }
+
+inline bool is_ptr(std::string_view t) { return t.starts_with("*"); }
+
+// access records permission along this access path. Two bindings with different
+// permissions can still refer to the same object.
 struct Binding {
-  string type, root;
-  int slot;
+  std::string type;
+  Access access = Access::None;
+  int slot = -1;
 };
-struct Checker {
-  Program &p;
-  map<string, Binding> env{};
-  int next = 0;
-  string result{};
-  void require(Token t, bool ok, string why) {
-    if (!ok)
-      fail(t, why);
-  }
-  void same(Token t, string a, string b) {
-    require(t, a == b, "expected " + b + ", got " + a);
-  }
-  void bind(Token t, string type, string root) {
-    require(t, !env.count(t.s), "duplicate binding");
-    env[t.s] = {type, root, next++};
-  }
-  string check(Node &n, bool destination = false) {
-    auto t = n.at;
-    auto s = t.s;
-    auto &k = n.kids;
-    auto &o = n.op;
-    for (auto &x : k)
-      check(x);
-    if (o == "name") {
-      if (!env.count(s))
-        fail(t, "unknown variable");
-      auto b = env.at(s);
-      n.root = b.root;
-      n.slot = b.slot;
-      return n.type = b.type;
+
+class Checker {
+public:
+  explicit Checker(Program &prog) : prog_(prog) {}
+
+  // Validate all record layouts and signatures before checking any function body.
+  void run() {
+    check_records();
+    check_signatures();
+    for (auto &[name, fn] : prog_.funcs) {
+      if (fn.external)
+        continue;
+      env_.clear();
+      next_slot_ = 0;
+      result_type_ = fn.result;
+      for (const auto &arg : fn.args) {
+        Access mode = (arg.mode == Access::None) ? Access::Read : arg.mode;
+        bind(arg.name, arg.type, mode);
+      }
+      require(fn.name, check_block(fn.body), "missing return");
     }
-    if (o == "num") {
-      bool wide = s.back() == 'L';
+  }
+
+private:
+  Program &prog_;
+  std::map<std::string, Binding> env_{};
+  int next_slot_ = 0;
+  std::string result_type_{};
+
+  static void require(const Token &t, bool ok, std::string why) {
+    if (!ok)
+      fail(t, std::move(why));
+  }
+
+  static void expect_type(const Token &t, std::string_view got,
+                          std::string_view expected) {
+    require(t, got == expected,
+            "expected " + std::string(expected) + ", got " + std::string(got));
+  }
+
+  static bool is_writable(Access access) {
+    return access == Access::Edit || access == Access::Tx;
+  }
+
+  static bool can_pass_pointer(Access param_mode, Access arg_access) {
+    // The only implicit conversion is edit -> read. Register modes must
+    // match exactly so a helper cannot silently drop volatile access.
+    return param_mode == arg_access ||
+           (param_mode == Access::Read && arg_access == Access::Edit);
+  }
+
+  int bind(const Token &t, std::string type, Access access) {
+    require(t, !env_.count(t.text), "duplicate binding");
+    int slot = next_slot_++;
+    env_[t.text] = {std::move(type), access, slot};
+    return slot;
+  }
+
+  void check_records() const {
+    for (const auto &[name, rec] : prog_.records) {
+      if (name == "bool" || rec.fields.empty())
+        fail(rec.name, "invalid record");
+      for (const auto &field : rec.fields)
+        require(field.name, is_int(field.type), "fields require integer types");
+    }
+  }
+
+  void check_signatures() const {
+    for (const auto &[name, fn] : prog_.funcs) {
+      require(fn.name, is_int(fn.result), "result requires integer type");
+      for (const auto &arg : fn.args) {
+        if (arg.mode == Access::Rx || arg.mode == Access::Tx)
+          expect_type(arg.name, arg.type, "*i32");
+
+        bool valid = false;
+        if (is_ptr(arg.type)) {
+          std::string pointee = arg.type.substr(1);
+          valid = arg.mode != Access::None &&
+                  (is_int(pointee) || prog_.records.count(pointee));
+        } else {
+          valid = is_int(arg.type) && arg.mode == Access::None;
+        }
+        require(arg.name, valid, "expected integer or read/edit pointer");
+      }
+    }
+  }
+
+  // Check children first so each parent can use their resolved types and permissions.
+  // Only the outermost assignment target gets is_destination=true. Computing its
+  // address may still involve reads, which must obey the usual access rules.
+  std::string check_expr(Node &n, bool is_destination = false) {
+    for (auto &kid : n.kids)
+      check_expr(kid);
+
+    const Token &t = n.at;
+    switch (n.kind) {
+    case NodeKind::Name: {
+      auto it = env_.find(t.text);
+      if (it == env_.end())
+        fail(t, "unknown variable");
+      n.access = it->second.access;
+      n.slot = it->second.slot;
+      return n.type = it->second.type;
+    }
+
+    case NodeKind::Num: {
+      std::string_view digits = t.text;
+      bool wide = digits.back() == 'L';
       if (wide)
-        s.pop_back();
-      uint64_t v;
-      auto end = s.data() + s.size();
-      auto r = from_chars(s.data(), end, v);
-      require(t,
-              r.ec == errc() && r.ptr == end &&
-                  v <= (wide ? INT64_MAX : INT32_MAX),
+        digits.remove_suffix(1);
+      std::uint64_t val = 0;
+      const char *end = digits.data() + digits.size();
+      auto res = std::from_chars(digits.data(), end, val);
+      std::uint64_t limit = wide ? static_cast<std::uint64_t>(INT64_MAX)
+                                 : static_cast<std::uint64_t>(INT32_MAX);
+      require(t, res.ec == std::errc() && res.ptr == end && val <= limit,
               "invalid or oversized literal");
       return n.type = wide ? "i64" : "i32";
     }
-    if (o == "call") {
-      bool rec = p.records.count(s);
-      if (!rec && !p.funcs.count(s))
+
+    case NodeKind::Call: {
+      auto rec_it = prog_.records.find(t.text);
+      auto fn_it = prog_.funcs.find(t.text);
+      bool is_record = (rec_it != prog_.records.end());
+      if (!is_record && fn_it == prog_.funcs.end())
         fail(t, "unknown function");
-      auto &fs = rec ? p.records.at(s) : p.funcs.at(s).args;
-      require(t, k.size() == fs.size(), "wrong argument count");
-      for (size_t i = 0; i < k.size(); ++i) {
-        same(k[i].at, k[i].type, fs[i].type);
-        if (ptr(k[i].type)) {
-          auto m = fs[i].mode, r = k[i].root;
-          require(k[i].at, m == r || (m == "read" && r == "edit"),
+
+      const Fields &params = is_record ? rec_it->second.fields : fn_it->second.args;
+      require(t, n.kids.size() == params.size(), "wrong argument count");
+      for (std::size_t i = 0; i < n.kids.size(); ++i) {
+        expect_type(n.kids[i].at, n.kids[i].type, params[i].type);
+        if (is_ptr(n.kids[i].type)) {
+          require(n.kids[i].at, can_pass_pointer(params[i].mode, n.kids[i].access),
                   "incompatible pointer permission");
         }
       }
-      return n.type = rec ? s : p.funcs.at(s).result;
+      return n.type = is_record ? t.text : fn_it->second.result;
     }
-    auto &a = k[0];
-    auto u = a.type;
-    if (o == "field") {
-      require(t, p.records.count(u) && !a.root.empty(),
+
+    case NodeKind::Field: {
+      const Node &base = n.kids[0];
+      auto rec_it = prog_.records.find(base.type);
+      require(t, rec_it != prog_.records.end() && base.access != Access::None,
               "field needs a record place");
-      int i = 0;
-      for (auto &f : p.records.at(u)) {
-        if (f.name.s == s) {
-          n.slot = i;
-          n.root = a.root;
-          return n.type = f.type;
+      int index = 0;
+      for (const auto &field : rec_it->second.fields) {
+        if (field.name.text == t.text) {
+          n.slot = index;
+          n.access = base.access;
+          return n.type = field.type;
         }
-        ++i;
+        ++index;
       }
       fail(t, "unknown field");
     }
-    if (o == "unary") {
-      if (s == "*") {
-        require(t, ptr(u), "expected pointer");
-        n.root = a.root;
-        require(t, destination || n.root != "tx", "cannot read tx register");
-        return n.type = u.substr(1);
+
+    case NodeKind::Unary: {
+      const Node &operand = n.kids[0];
+      if (t.text == "*") {
+        require(t, is_ptr(operand.type), "expected pointer");
+        n.access = operand.access;
+        require(t, is_destination || n.access != Access::Tx, "cannot read tx register");
+        return n.type = operand.type.substr(1);
       }
-      if (s == "&") {
-        require(t, !ptr(u) && !a.root.empty(), "expected addressable value");
-        n.root = a.root;
-        return n.type = "*" + u;
+      if (t.text == "&") {
+        // Preserve the original permission through &*p and &record.field.
+        require(t, !is_ptr(operand.type) && operand.access != Access::None,
+                "expected addressable value");
+        n.access = operand.access;
+        return n.type = "*" + operand.type;
       }
-      require(t, integer(u), "expected integer");
-      return n.type = u;
+      require(t, is_int(operand.type), "expected integer");
+      return n.type = operand.type;
     }
-    require(t, integer(u), "expected integer");
-    same(t, k[1].type, u);
-    return n.type = (s == "+" || s == "-" || s == "*") ? u : "bool";
+
+    case NodeKind::Binary: {
+      const std::string &lhs_type = n.kids[0].type;
+      require(t, is_int(lhs_type), "expected integer");
+      expect_type(t, n.kids[1].type, lhs_type);
+      bool is_arith = (t.text == "+" || t.text == "-" || t.text == "*");
+      return n.type = is_arith ? lhs_type : "bool";
+    }
+
+    default:
+      fail(t, "unexpected expression node");
+    }
   }
-  void writable(Node &n) {
-    require(n.at, n.root == "edit" || n.root == "tx",
-            "write requires edit access");
-  }
-  bool block(Node &b) {
-    auto saved = env;
-    bool done = false;
-    for (auto &n : b.kids) {
-      if (done)
-        fail(n.at, "unreachable statement");
-      auto &k = n.kids;
-      auto &a = k[0];
-      auto o = n.op;
-      auto u = check(a, o == "assign");
-      if (o == "return") {
-        same(n.at, u, result);
-        done = true;
-      } else if (o == "let" || o == "var") {
-        require(n.at, o == "let" || !ptr(u),
+
+  // Return true when every path through this block returns a value.
+  bool check_block(Node &blk) {
+    auto saved_env = env_;
+    bool terminated = false;
+
+    for (auto &stmt : blk.kids) {
+      if (terminated)
+        fail(stmt.at, "unreachable statement");
+
+      Node &first = stmt.kids[0];
+      std::string first_type = check_expr(first, stmt.kind == NodeKind::Assign);
+
+      switch (stmt.kind) {
+      case NodeKind::Return:
+        expect_type(stmt.at, first_type, result_type_);
+        terminated = true;
+        break;
+
+      case NodeKind::Let:
+      case NodeKind::Var: {
+        // An inner scope cannot save a local address in an outer pointer
+        // binding. An immutable binding can still point to writable data.
+        bool is_let = (stmt.kind == NodeKind::Let);
+        require(stmt.at, is_let || !is_ptr(first_type),
                 "pointer bindings must be immutable");
-        n.slot = next;
-        bind(n.at, u, ptr(u) ? a.root : o == "var" ? "edit" : "read");
-      } else if (o == "assign") {
-        require(n.at, !ptr(u), "cannot rebind pointer");
-        writable(a);
-        same(n.at, check(k[1]), u);
-      } else if (o == "discard")
-        require(n.at, a.op == "call", "expected call");
-      else {
-        same(n.at, u, "bool");
-        bool left = block(k[1]);
-        if (k.size() == 3)
-          done = block(k[2]) && left;
+        Access access =
+            is_ptr(first_type) ? first.access : (is_let ? Access::Read : Access::Edit);
+        stmt.slot = bind(stmt.at, first_type, access);
+        break;
+      }
+
+      case NodeKind::Assign:
+        require(stmt.at, !is_ptr(first_type), "cannot rebind pointer");
+        require(first.at, is_writable(first.access), "write requires edit access");
+        expect_type(stmt.at, check_expr(stmt.kids[1]), first_type);
+        break;
+
+      case NodeKind::Discard:
+        require(stmt.at, first.kind == NodeKind::Call, "expected call");
+        break;
+
+      case NodeKind::While:
+        expect_type(stmt.at, first_type, "bool");
+        check_block(stmt.kids[1]);
+        break;
+
+      case NodeKind::If: {
+        expect_type(stmt.at, first_type, "bool");
+        bool then_returns = check_block(stmt.kids[1]);
+        if (stmt.kids.size() == 3) {
+          bool else_returns = check_block(stmt.kids[2]);
+          terminated = then_returns && else_returns;
+        }
+        break;
+      }
+
+      default:
+        fail(stmt.at, "unexpected statement node");
       }
     }
-    env = saved;
-    return done;
-  }
-  void run() {
-    for (auto &[name, fs] : p.records) {
-      if (name == "bool" || fs.empty())
-        fail({name, 0}, "invalid record");
-      for (auto &f : fs)
-        require(f.name, integer(f.type), "fields require integer types");
-    }
-    for (auto &[name, f] : p.funcs) {
-      require(f.name, integer(f.result), "result requires integer type");
-      for (auto &a : f.args) {
-        auto u = a.type;
-        if (a.mode == "rx" || a.mode == "tx")
-          same(a.name, u, "*i32");
-        require(a.name,
-                ptr(u) ? (!a.mode.empty() && (integer(u.substr(1)) ||
-                                              p.records.count(u.substr(1))))
-                       : (integer(u) && a.mode.empty()),
-                "expected integer or read/edit pointer");
-      }
-    }
-    for (auto &[name, f] : p.funcs)
-      if (!f.external) {
-        env.clear();
-        next = 0;
-        result = f.result;
-        for (auto &a : f.args)
-          bind(a.name, a.type, a.mode.empty() ? "read" : a.mode);
-        require(f.name, block(f.body), "missing return");
-      }
+
+    // Restore visible names, but keep allocating unique slots across sibling blocks.
+    env_ = std::move(saved_env);
+    return terminated;
   }
 };
+
+} // namespace sill

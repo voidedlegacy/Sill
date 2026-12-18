@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+if [ "$#" -lt 1 ]; then
+    echo "usage: sill file.sl [clang options and link inputs]" >&2
+    exit 2
+fi
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -z "${LLVM_BIN:-}" ]; then
+    config=${LLVM_CONFIG:-$(command -v llvm-config || echo /opt/homebrew/opt/llvm@22/bin/llvm-config)}
+    LLVM_BIN=$("$config" --bindir)
+fi
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+"$root/sillc" "$1" > "$d/module.ll"
+shift
+"$LLVM_BIN/clang" -Wno-override-module "$d/module.ll" "$@"

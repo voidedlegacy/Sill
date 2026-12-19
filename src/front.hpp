@@ -87,6 +87,8 @@ inline std::vector<Token> lex(std::string_view src) {
       }
     } else if (kPunct.find(static_cast<char>(c)) == std::string_view::npos) {
       fail({std::string(src.substr(start, 1)), start}, "invalid character");
+    } else if (i < src.size() && (c == '<' || c == '>') && src[i] == c) {
+      ++i;
     } else if (i < src.size() && src[i] == '=' &&
                kCmpEq.find(static_cast<char>(c)) != std::string_view::npos) {
       ++i;
@@ -200,10 +202,12 @@ private:
       return 4;
     if (op == "&")
       return 5;
-    if (op == "+" || op == "-")
+    if (op == "<<" || op == ">>")
       return 6;
-    if (op == "*")
+    if (op == "+" || op == "-")
       return 7;
+    if (op == "*")
+      return 8;
     return 0;
   }
 
@@ -277,7 +281,7 @@ private:
       return inner;
     }
     if (eat("-") || eat("*") || eat("&") || eat("~"))
-      return Node{t, NodeKind::Unary, {parse_expr(8)}};
+      return Node{t, NodeKind::Unary, {parse_expr(9)}};
     if (std::isdigit(static_cast<unsigned char>(t.text[0]))) {
       take();
       return Node{t, NodeKind::Num};

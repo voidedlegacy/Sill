@@ -52,6 +52,10 @@ private:
       return "or";
     if (op == "^")
       return "xor";
+    if (op == "<<")
+      return "shl";
+    if (op == ">>")
+      return is_unsigned ? "lshr" : "ashr";
     if (op == "<")
       return is_unsigned ? "icmp ult" : "icmp slt";
     if (op == "<=")
@@ -156,6 +160,10 @@ private:
       std::string lhs = emit_value(n.kids[0]);
       std::string rhs = emit_value(n.kids[1]);
       bool is_unsigned = n.kids[0].type.starts_with("u");
+      if (tok == "<<" || tok == ">>") {
+        int mask = ty == "i32" ? 31 : 63;
+        rhs = emit_inst("and " + ty + " " + rhs + ", " + std::to_string(mask));
+      }
 
       return emit_inst(std::string(binary_op(tok, is_unsigned)) + " " +
                        llvm_type(n.kids[0].type) + " " + lhs + ", " + rhs);

@@ -214,7 +214,8 @@ private:
       require(t, is_int(lhs_type), "expected integer");
       expect_type(t, n.kids[1].type, lhs_type);
       bool preserves_type = t.text == "+" || t.text == "-" || t.text == "*" ||
-                            t.text == "&" || t.text == "|" || t.text == "^";
+                            t.text == "&" || t.text == "|" || t.text == "^" ||
+                            t.text == "<<" || t.text == ">>";
 
       return n.type = preserves_type ? lhs_type : "bool";
     }

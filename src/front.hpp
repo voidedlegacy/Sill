@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -25,6 +26,19 @@ struct Error {
 [[noreturn]] inline void fail(Token token, std::string message) {
   throw Error{std::move(token), std::move(message)};
 }
+
+inline int int_bits(std::string_view t) {
+  if (t.size() < 2 || (t[0] != 'i' && t[0] != 'u') || t[1] == '0')
+    return 0;
+  int bits = 0;
+  const char *end = t.data() + t.size();
+  auto res = std::from_chars(t.data() + 1, end, bits);
+  if (res.ec != std::errc() || res.ptr != end || bits < 1 || bits > 64)
+    return 0;
+  return bits;
+}
+
+inline bool is_int(std::string_view t) { return int_bits(t) > 0; }
 
 enum class Access {
   None,
@@ -155,7 +169,7 @@ public:
 
       Token name = parse_ident();
       if (prog.records.count(name.text) || prog.funcs.count(name.text) ||
-          name.text == "i32" || name.text == "i64") {
+          is_int(name.text)) {
         fail(name, "duplicate or builtin");
       }
 

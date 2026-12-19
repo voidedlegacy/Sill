@@ -8,10 +8,6 @@
 
 namespace sill {
 
-inline bool is_int(std::string_view t) {
-  return t == "i32" || t == "i64" || t == "u32" || t == "u64";
-}
-
 inline bool is_ptr(std::string_view t) { return t.starts_with("*"); }
 
 // access records permission along this access path. Two bindings with different
@@ -128,13 +124,28 @@ private:
 
     case NodeKind::Num: {
       std::string_view digits = t.text;
-      bool wide = digits.ends_with('L');
-      if (wide)
-        digits.remove_suffix(1);
+      std::string type;
+      bool is_unsigned = false;
+      int bits = 32;
 
-      bool is_unsigned = digits.ends_with('U');
-      if (is_unsigned)
-        digits.remove_suffix(1);
+      if (auto pos = digits.find_last_of("iu");
+          pos != std::string_view::npos && int_bits(digits.substr(pos)) > 0) {
+        std::string_view suf = digits.substr(pos);
+        type = std::string(suf);
+        is_unsigned = suf[0] == 'u';
+        bits = int_bits(suf);
+        digits.remove_suffix(suf.size());
+      } else {
+        bool wide = digits.ends_with('L');
+        if (wide)
+          digits.remove_suffix(1);
+        is_unsigned = digits.ends_with('U');
+        if (is_unsigned)
+          digits.remove_suffix(1);
+        bits = wide ? 64 : 32;
+        type = (is_unsigned ? "u" : "i") + std::to_string(bits);
+      }
+
       int base = 10;
       if (digits.starts_with("0x") || digits.starts_with("0X")) {
         base = 16;
@@ -143,24 +154,18 @@ private:
         base = 2;
         digits.remove_prefix(2);
       }
+
       std::uint64_t val = 0;
       const char *end = digits.data() + digits.size();
       auto res = std::from_chars(digits.data(), end, val, base);
-      std::uint64_t limit;
-
-      if (is_unsigned)
-        limit = wide ? UINT64_MAX : UINT32_MAX;
-      else
-        limit = wide ? INT64_MAX : INT32_MAX;
+      std::uint64_t limit =
+          is_unsigned ? (bits == 64 ? UINT64_MAX : (std::uint64_t{1} << bits) - 1)
+                      : (std::uint64_t{1} << (bits - 1)) - 1;
 
       require(t, res.ec == std::errc() && res.ptr == end && val <= limit,
               "invalid or oversized literal");
       n.num = val;
-
-      if (is_unsigned)
-        return n.type = wide ? "u64" : "u32";
-
-      return n.type = wide ? "i64" : "i32";
+      return n.type = std::move(type);
     }
 
     case NodeKind::Call: {

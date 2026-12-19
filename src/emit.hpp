@@ -30,10 +30,8 @@ private:
   static std::string llvm_type(std::string_view t) {
     if (is_ptr(t))
       return "ptr";
-    if (t == "i32" || t == "u32")
-      return "i32";
-    if (t == "i64" || t == "u64")
-      return "i64";
+    if (int bits = int_bits(t))
+      return "i" + std::to_string(bits);
     if (t == "bool")
       return "i1";
     return "%" + std::string(t);
@@ -154,8 +152,11 @@ private:
       std::string rhs = emit_value(n.kids[1]);
       bool is_unsigned = n.kids[0].type.starts_with("u");
       if (tok == "<<" || tok == ">>") {
-        int mask = ty == "i32" ? 31 : 63;
-        rhs = emit_inst("and " + ty + " " + rhs + ", " + std::to_string(mask));
+        int bits = int_bits(n.kids[0].type);
+        if ((bits & (bits - 1)) == 0)
+          rhs = emit_inst("and " + ty + " " + rhs + ", " + std::to_string(bits - 1));
+        else
+          rhs = emit_inst("urem " + ty + " " + rhs + ", " + std::to_string(bits));
       }
 
       return emit_inst(std::string(binary_op(tok, is_unsigned)) + " " +

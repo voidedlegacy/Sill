@@ -135,9 +135,17 @@ private:
       bool is_unsigned = digits.ends_with('U');
       if (is_unsigned)
         digits.remove_suffix(1);
+      int base = 10;
+      if (digits.starts_with("0x") || digits.starts_with("0X")) {
+        base = 16;
+        digits.remove_prefix(2);
+      } else if (digits.starts_with("0b") || digits.starts_with("0B")) {
+        base = 2;
+        digits.remove_prefix(2);
+      }
       std::uint64_t val = 0;
       const char *end = digits.data() + digits.size();
-      auto res = std::from_chars(digits.data(), end, val);
+      auto res = std::from_chars(digits.data(), end, val, base);
       std::uint64_t limit;
 
       if (is_unsigned)
@@ -147,6 +155,7 @@ private:
 
       require(t, res.ec == std::errc() && res.ptr == end && val <= limit,
               "invalid or oversized literal");
+      n.num = val;
 
       if (is_unsigned)
         return n.type = wide ? "u64" : "u32";

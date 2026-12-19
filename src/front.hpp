@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cctype>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>
@@ -109,6 +110,7 @@ struct Node {
   std::string type{};
   Access access = Access::None;
   int slot = -1; // Local storage ID or field index, depending on the node.
+  std::uint64_t num = 0;
 };
 
 struct Field {

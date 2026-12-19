@@ -115,15 +115,8 @@ private:
     std::string ty = llvm_type(n.type);
 
     switch (n.kind) {
-    case NodeKind::Num: {
-      std::string lit = tok;
-      if (lit.ends_with('L'))
-        lit.pop_back();
-
-      if (lit.ends_with('U'))
-        lit.pop_back();
-      return lit;
-    }
+    case NodeKind::Num:
+      return std::to_string(n.num);
 
     case NodeKind::Call: {
       bool is_record = prog_.records.count(tok) > 0;

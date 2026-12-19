@@ -128,16 +128,29 @@ private:
 
     case NodeKind::Num: {
       std::string_view digits = t.text;
-      bool wide = digits.back() == 'L';
+      bool wide = digits.ends_with('L');
       if (wide)
+        digits.remove_suffix(1);
+
+      bool is_unsigned = digits.ends_with('U');
+      if (is_unsigned)
         digits.remove_suffix(1);
       std::uint64_t val = 0;
       const char *end = digits.data() + digits.size();
       auto res = std::from_chars(digits.data(), end, val);
-      std::uint64_t limit = wide ? static_cast<std::uint64_t>(INT64_MAX)
-                                 : static_cast<std::uint64_t>(INT32_MAX);
+      std::uint64_t limit;
+
+      if (is_unsigned)
+        limit = wide ? UINT64_MAX : UINT32_MAX;
+      else
+        limit = wide ? INT64_MAX : INT32_MAX;
+
       require(t, res.ec == std::errc() && res.ptr == end && val <= limit,
               "invalid or oversized literal");
+
+      if (is_unsigned)
+        return n.type = wide ? "u64" : "u32";
+
       return n.type = wide ? "i64" : "i32";
     }
 

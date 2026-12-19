@@ -107,7 +107,10 @@ private:
     switch (n.kind) {
     case NodeKind::Num: {
       std::string lit = tok;
-      if (lit.back() == 'L')
+      if (lit.ends_with('L'))
+        lit.pop_back();
+
+      if (lit.ends_with('U'))
         lit.pop_back();
       return lit;
     }

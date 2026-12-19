@@ -46,6 +46,12 @@ private:
       return "sub";
     if (op == "*")
       return "mul";
+    if (op == "&")
+      return "and";
+    if (op == "|")
+      return "or";
+    if (op == "^")
+      return "xor";
     if (op == "<")
       return is_unsigned ? "icmp ult" : "icmp slt";
     if (op == "<=")
@@ -140,6 +146,8 @@ private:
         return emit_place(n.kids[0]);
       if (tok == "-")
         return emit_inst("sub " + ty + " 0, " + emit_value(n.kids[0]));
+      if (tok == "~")
+        return emit_inst("xor " + ty + " " + emit_value(n.kids[0]) + ", -1");
       break; // '*' falls through to load below.
 
     case NodeKind::Binary: {

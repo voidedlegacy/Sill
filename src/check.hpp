@@ -213,8 +213,10 @@ private:
       const std::string &lhs_type = n.kids[0].type;
       require(t, is_int(lhs_type), "expected integer");
       expect_type(t, n.kids[1].type, lhs_type);
-      bool is_arith = (t.text == "+" || t.text == "-" || t.text == "*");
-      return n.type = is_arith ? lhs_type : "bool";
+      bool preserves_type = t.text == "+" || t.text == "-" || t.text == "*" ||
+                            t.text == "&" || t.text == "|" || t.text == "^";
+
+      return n.type = preserves_type ? lhs_type : "bool";
     }
 
     default:

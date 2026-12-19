@@ -66,7 +66,7 @@ enum class NodeKind {
 // Preserve source offsets on every token so later compiler stages
 // can report diagnostics against the original source.
 inline std::vector<Token> lex(std::string_view src) {
-  constexpr std::string_view kPunct = "(){}:;,+-*&.=<>!";
+  constexpr std::string_view kPunct = "(){}:;,+-*&|^~.=<>!";
   constexpr std::string_view kCmpEq = "=<>!";
 
   std::vector<Token> tokens;
@@ -194,10 +194,16 @@ private:
       return 1;
     if (op == "<" || op == "<=" || op == ">" || op == ">=")
       return 2;
-    if (op == "+" || op == "-")
+    if (op == "|")
       return 3;
-    if (op == "*")
+    if (op == "^")
       return 4;
+    if (op == "&")
+      return 5;
+    if (op == "+" || op == "-")
+      return 6;
+    if (op == "*")
+      return 7;
     return 0;
   }
 
@@ -270,8 +276,8 @@ private:
       need(")");
       return inner;
     }
-    if (eat("-") || eat("*") || eat("&"))
-      return Node{t, NodeKind::Unary, {parse_expr(5)}};
+    if (eat("-") || eat("*") || eat("&") || eat("~"))
+      return Node{t, NodeKind::Unary, {parse_expr(8)}};
     if (std::isdigit(static_cast<unsigned char>(t.text[0]))) {
       take();
       return Node{t, NodeKind::Num};

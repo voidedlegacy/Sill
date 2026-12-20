@@ -190,6 +190,26 @@ private:
       return emit_inst("trunc " + from_ty + " " + val + " to " + ty);
     }
 
+    case NodeKind::Concat: {
+      std::string result;
+      for (const auto &kid : n.kids) {
+        std::string val = emit_value(kid);
+        std::string from_ty = llvm_type(kid.type);
+        int width = int_bits(kid.type);
+
+        val = emit_inst("zext " + from_ty + " " + val + " to " + ty);
+
+        if (result.empty()) {
+          result = val;
+          continue;
+        }
+
+        result = emit_inst("shl " + ty + " " + result + ", " + std::to_string(width));
+        result = emit_inst("or " + ty + " " + result + ", " + val);
+      }
+      return result;
+    }
+
     default:
       break;
     }

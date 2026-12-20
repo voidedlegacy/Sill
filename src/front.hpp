@@ -69,6 +69,7 @@ enum class NodeKind {
   Binary,
   Cast,
   Slice,
+  Concat,
   Block,
   If,
   While,
@@ -297,6 +298,16 @@ private:
       Node inner = parse_expr();
       need(")");
       return inner;
+    }
+    if (eat("{")) {
+      Node node{t, NodeKind::Concat};
+      node.kids.push_back(parse_expr());
+      need(",");
+      do {
+        node.kids.push_back(parse_expr());
+      } while (eat(","));
+      need("}");
+      return node;
     }
     if (eat("-") || eat("*") || eat("&") || eat("~"))
       return Node{t, NodeKind::Unary, {parse_expr(9)}};

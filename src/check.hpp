@@ -255,6 +255,17 @@ private:
       return n.type = "u" + std::to_string(hi.num - lo.num + 1);
     }
 
+    case NodeKind::Concat: {
+      int bits = 0;
+      for (const auto &kid : n.kids) {
+        int width = int_bits(kid.type);
+        require(kid.at, width > 0, "concat requires integer operands");
+        bits += width;
+        require(t, bits <= 64, "concat exceeds 64 bits");
+      }
+      return n.type = "u" + std::to_string(bits);
+    }
+
     default:
       fail(t, "unexpected expression node");
     }

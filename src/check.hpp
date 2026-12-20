@@ -240,6 +240,21 @@ private:
       return n.type = t.text;
     }
 
+    case NodeKind::Slice: {
+      int bits = int_bits(n.kids[0].type);
+      require(t, bits > 0, "slice requires integer operand");
+
+      const auto &hi = n.kids[1];
+      const auto &lo = n.kids.back();
+
+      require(t, hi.kind == NodeKind::Num && lo.kind == NodeKind::Num,
+              "slice bounds must be integer literals");
+      require(t, hi.num >= lo.num, "reversed slice bounds");
+      require(t, hi.num < static_cast<std::uint64_t>(bits), "slice out of bounds");
+
+      return n.type = "u" + std::to_string(hi.num - lo.num + 1);
+    }
+
     default:
       fail(t, "unexpected expression node");
     }

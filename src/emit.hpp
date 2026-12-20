@@ -176,6 +176,20 @@ private:
       return emit_inst(op + " " + from_ty + " " + val + " to " + ty);
     }
 
+    case NodeKind::Slice: {
+      std::string val = emit_value(n.kids[0]);
+      std::string from_ty = llvm_type(n.kids[0].type);
+      auto lo = n.kids.back().num;
+
+      if (lo != 0)
+        val = emit_inst("lshr " + from_ty + " " + val + ", " + std::to_string(lo));
+
+      if (from_ty == ty)
+        return val;
+
+      return emit_inst("trunc " + from_ty + " " + val + " to " + ty);
+    }
+
     default:
       break;
     }

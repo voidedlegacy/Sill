@@ -68,6 +68,7 @@ enum class NodeKind {
   Unary,
   Binary,
   Cast,
+  Slice,
   Block,
   If,
   While,
@@ -82,7 +83,7 @@ enum class NodeKind {
 // Preserve source offsets on every token so later compiler stages
 // can report diagnostics against the original source.
 inline std::vector<Token> lex(std::string_view src) {
-  constexpr std::string_view kPunct = "(){}:;,+-*&|^~.=<>!";
+  constexpr std::string_view kPunct = "(){}[]:;,+-*&|^~.=<>!";
   constexpr std::string_view kCmpEq = "=<>!";
 
   std::vector<Token> tokens;
@@ -327,7 +328,15 @@ private:
         lhs = Node{parse_ident(), NodeKind::Field, {std::move(lhs)}};
       else if (eat("as"))
         lhs = Node{parse_ident(), NodeKind::Cast, {std::move(lhs)}};
-      else
+      else if (peek().text == "[") {
+        Token t = take();
+        Node slice{t, NodeKind::Slice, {std::move(lhs)}};
+        slice.kids.push_back(parse_expr());
+        if (eat(":"))
+          slice.kids.push_back(parse_expr());
+        need("]");
+        lhs = std::move(slice);
+      } else
         break;
     }
 

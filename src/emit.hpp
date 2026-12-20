@@ -163,6 +163,19 @@ private:
                        llvm_type(n.kids[0].type) + " " + lhs + ", " + rhs);
     }
 
+    case NodeKind::Cast: {
+      std::string val = emit_value(n.kids[0]);
+      std::string from_ty = llvm_type(n.kids[0].type);
+      int from_bits = int_bits(n.kids[0].type);
+      int to_bits = int_bits(n.type);
+      if (from_bits == to_bits)
+        return val;
+      std::string op = to_bits < from_bits
+                           ? "trunc"
+                           : (n.kids[0].type.starts_with("u") ? "zext" : "sext");
+      return emit_inst(op + " " + from_ty + " " + val + " to " + ty);
+    }
+
     default:
       break;
     }

@@ -67,6 +67,7 @@ enum class NodeKind {
   Field,
   Unary,
   Binary,
+  Cast,
   Block,
   If,
   While,
@@ -198,7 +199,7 @@ private:
 
   static bool is_keyword(std::string_view s) {
     constexpr std::string_view kKeywords =
-        " fn extern record if else while return let var read edit rx tx ";
+        " fn extern record if else while return let var read edit rx tx as ";
     std::string padded;
     padded.reserve(s.size() + 2);
     padded.push_back(' ');
@@ -321,8 +322,14 @@ private:
   // makes binary operators left-associative.
   Node parse_expr(int min_prec = 1) {
     Node lhs = parse_primary();
-    while (eat("."))
-      lhs = Node{parse_ident(), NodeKind::Field, {std::move(lhs)}};
+    for (;;) {
+      if (eat("."))
+        lhs = Node{parse_ident(), NodeKind::Field, {std::move(lhs)}};
+      else if (eat("as"))
+        lhs = Node{parse_ident(), NodeKind::Cast, {std::move(lhs)}};
+      else
+        break;
+    }
 
     for (;;) {
       int prec = precedence(peek().text);

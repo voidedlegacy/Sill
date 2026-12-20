@@ -234,6 +234,12 @@ private:
       return n.type = preserves_type ? lhs_type : "bool";
     }
 
+    case NodeKind::Cast: {
+      require(t, is_int(n.kids[0].type), "cast requires integer operand");
+      require(t, is_int(t.text), "cast requires integer type");
+      return n.type = t.text;
+    }
+
     default:
       fail(t, "unexpected expression node");
     }
